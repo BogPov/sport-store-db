@@ -5,7 +5,7 @@ DROP ROLE IF EXISTS admin_bd;
 DROP ROLE IF EXISTS seller;
 DROP ROLE IF EXISTS analyst;
 
--- 1. Роль admin_bd - полный доступ DDL/DML
+-- 1. Роль admin_bd - полный доступ
 CREATE ROLE admin_bd WITH
     LOGIN
     PASSWORD 'AdminBd2026!'
@@ -70,7 +70,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT EXECUTE ON FUNCTIONS TO analyst;
 
 -- Комментарии к ролям
-COMMENT ON ROLE admin_bd IS 'Администратор БД: полный доступ DDL/DML';
+COMMENT ON ROLE admin_bd IS 'Администратор БД: полный доступ';
 COMMENT ON ROLE seller IS 'Продавец: работа с продажами, клиентами и остатками';
 COMMENT ON ROLE analyst IS 'Аналитик: только чтение данных и выполнение отчётных функций';
 
