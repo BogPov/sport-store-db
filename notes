@@ -1,0 +1,16 @@
+Полезные команды для работы с базой
+
+Запуск базы:
+./setup.sh
+./setup.sh --reset
+
+Тестирование процедур:
+docker exec -i sport-store-db psql -U postgres -d sportstore < procedures/test_procedures.sql
+
+Тестирование триггеров:
+docker exec -i sport-store-db psql -U postgres -d sportstore < triggers/test_triggers.sql
+
+Подключение к базе:
+docker exec -it sport-store-db psql -U postgres -d sportstore
+
+Пароль postgres: postgres
