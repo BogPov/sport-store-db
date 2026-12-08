@@ -7,7 +7,7 @@
 
 
 -- ============================================================================
--- ЭТАП 1: СОЗДАНИЕ РОЛЕЙ
+-- Создание ролей
 -- admin_bd — администратор БД: владелец всех объектов схемы, полный DDL/DML.
 -- seller   — продавец-кассир: оформляет продажи, ведёт клиентов и остатки.
 -- analyst  — аналитик: только чтение представлений и вызов отчётных функций.
@@ -39,10 +39,10 @@ COMMENT ON ROLE analyst  IS 'Аналитик: только чтение пре�
 
 
 -- ============================================================================
--- ЭТАП 2: ВЫДАЧА ПРАВ
+-- Выдача прав
 -- ============================================================================
 
--- 2.1. admin_bd — полный DDL/DML.
+-- admin_bd — полный DDL/DML.
 -- В PostgreSQL изменять и удалять таблицу (ALTER/DROP) может только владелец,
 -- поэтому admin_bd становится владельцем существующих таблиц. Вместе с таблицей
 -- ему переходят её индексы и последовательности SERIAL.
@@ -69,7 +69,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES    TO admin_bd;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO admin_bd;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO admin_bd;
 
--- 2.2. seller — SELECT/INSERT/UPDATE на продажи, позиции, клиентов и остатки,
+-- seller — SELECT/INSERT/UPDATE на продажи, позиции, клиентов и остатки,
 -- SELECT на товары и сотрудников. DELETE не выдаётся: продавец не удаляет чеки.
 DO $$
 BEGIN
@@ -85,9 +85,10 @@ GRANT USAGE, SELECT ON SEQUENCE sales_sale_id_seq,
                                 sale_items_sale_item_id_seq,
                                 customers_customer_id_seq TO seller;
 
--- 2.3. analyst — только SELECT на представления и EXECUTE на отчётные функции.
+-- analyst — только SELECT на представления и EXECUTE на отчётные функции.
 -- К базовым таблицам доступа нет. Права на конкретные объекты выдаются
--- в тех файлах, где эти объекты создаются (этапы 9, 15, 35).
+-- в тех файлах, где эти объекты создаются (03_views.sql,
+-- 04_report_functions.sql, 10_sales_reports.sql).
 DO $$
 BEGIN
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO analyst', current_database());
@@ -98,12 +99,12 @@ GRANT USAGE ON SCHEMA public TO analyst;
 
 
 -- ============================================================================
--- ЭТАП 3: ОТЗЫВ ЛИШНИХ ПРАВ У PUBLIC И НАСТРОЙКА SEARCH_PATH
+-- Отзыв лишних прав у PUBLIC и настройка search_path
 -- ============================================================================
 
--- 3.1. По умолчанию любая роль (PUBLIC) может подключаться к базе, создавать
+-- По умолчанию любая роль (PUBLIC) может подключаться к базе, создавать
 -- временные таблицы, пользоваться схемой public и вызывать любые функции.
--- Всё это отзываем: доступ есть только у ролей из этапа 2.
+-- Всё это отзываем: доступ есть только у трёх ролей магазина.
 DO $$
 BEGIN
     EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
@@ -115,20 +116,20 @@ REVOKE ALL ON ALL TABLES    IN SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL ROUTINES  IN SCHEMA public FROM PUBLIC;
 
--- 3.2. Новые функции и процедуры по умолчанию получают EXECUTE для PUBLIC.
+-- Новые функции и процедуры по умолчанию получают EXECUTE для PUBLIC.
 -- Отключаем это для объектов, которые создают admin_bd и суперпользователь.
 -- Глобальную настройку отменяют без IN SCHEMA: настройка для отдельной
 -- схемы не может отозвать то, что выдано глобально.
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE admin_bd REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
--- 3.3. search_path: роли работают только со схемой public. Схема "$user"
+-- search_path: роли работают только со схемой public. Схема "$user"
 -- исключена, чтобы одноимённая схема пользователя не перекрыла объекты магазина.
 ALTER ROLE admin_bd SET search_path = public;
 ALTER ROLE seller   SET search_path = public;
 ALTER ROLE analyst  SET search_path = public;
 
--- 3.4. Ограничения сессий: долгие запросы аналитика не держат блокировки,
+-- Ограничения сессий: долгие запросы аналитика не держат блокировки,
 -- а зависшая транзакция продавца не блокирует остатки.
 ALTER ROLE analyst SET statement_timeout = '60s';
 ALTER ROLE seller  SET idle_in_transaction_session_timeout = '5min';

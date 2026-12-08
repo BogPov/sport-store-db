@@ -4,6 +4,7 @@
 --   psql -U postgres -d sport_store -f tests/run_tests.sql
 -- Тест меняет данные: добавляет продажи, поступления, заказы и премии.
 -- Ожидаемые ошибки перехватываются и выводятся как NOTICE «Ожидаемая ошибка».
+-- Единственная строка ERROR в выводе намеренная: пример с явными SAVEPOINT.
 -- Результат эталонного прогона на PostgreSQL 16 — tests/test_output.txt.
 -- ============================================================================
 \set ON_ERROR_STOP on
@@ -12,10 +13,9 @@ SET ROLE admin_bd;
 
 
 -- ============================================================================
--- ЭТАП 51: ПРОГОН ПРЕДСТАВЛЕНИЙ, ФУНКЦИЙ, ТРИГГЕРОВ И ПРОЦЕДУР
+-- Проверка объектов БД: разделы идут в том же порядке, что и файлы init/
 -- ============================================================================
-
-\echo '==================== 51.1. Представления ===================='
+\echo '==================== Представления (init/03_views.sql) ===================='
 
 \echo '--- v_active_products_stock (сначала товары к дозаказу)'
 SELECT product_id, sku, product_name, quantity_on_hand, reorder_level, need_reorder
@@ -45,8 +45,7 @@ SELECT product_id, sku, product_name, supplier_name, quantity_on_hand, reorder_l
 FROM v_low_stock
 ORDER BY product_id;
 
-
-\echo '==================== 51.2. Табличные функции ===================='
+\echo '==================== Отчётные функции (init/04_report_functions.sql) ===================='
 
 \echo '--- fn_revenue_by_category(01.09.2026, 30.11.2026)'
 SELECT * FROM fn_revenue_by_category('2026-09-01', '2026-11-30');
@@ -67,8 +66,7 @@ SELECT * FROM fn_top_products('2026-09-01', '2026-11-30', 5);
 \echo '--- fn_payment_summary(01.09.2026, 30.11.2026)'
 SELECT * FROM fn_payment_summary('2026-09-01', '2026-11-30');
 
-
-\echo '==================== 51.3. Триггеры ===================='
+\echo '==================== Продажи: триггеры и процедуры оформления (init/05_sales.sql) ===================='
 
 \echo '--- Состояние до продажи: остатки товаров 2 и 4, баллы клиента 1'
 SELECT product_id, quantity_on_hand FROM inventory WHERE product_id IN (2, 4) ORDER BY product_id;
@@ -103,11 +101,6 @@ FROM sales s
 WHERE s.total_amount <> (SELECT COALESCE(sum(si.quantity * si.unit_price - si.discount), 0)
                          FROM sale_items si WHERE si.sale_id = s.sale_id);
 
-\echo '--- Контроль: баллы клиентов равны сумме журнала bonus_ledger (ожидаем 0 расхождений)'
-SELECT count(*) AS mismatched_points
-FROM customers c
-WHERE c.loyalty_points <> (SELECT COALESCE(sum(points), 0) FROM bonus_ledger bl WHERE bl.customer_id = c.customer_id);
-
 \echo '--- trg_check_stock: продажа 999 шт. товара 2'
 DO $$
 BEGIN
@@ -127,135 +120,6 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE 'Ожидаемая ошибка: %', SQLERRM;
 END $$;
-
-\echo '--- trg_price_audit: меняем розничную цену товара 1, затем «меняем» на ту же (не пишется)'
-UPDATE products SET retail_price = 12490 WHERE product_id = 1;
-UPDATE products SET retail_price = 12490 WHERE product_id = 1;
-UPDATE products SET cost_price = 7500, retail_price = 12990 WHERE product_id = 1;
-SELECT audit_id, product_id, old_cost_price, new_cost_price, old_retail_price, new_retail_price, changed_by
-FROM product_price_audit ORDER BY audit_id;
-
-
-\echo '==================== 51.4. Хранимые процедуры ===================='
-
-\echo '--- proc_order_supplier(): заказы по товарам к дозаказу'
-CALL proc_order_supplier();
-SELECT so.order_id, s.name AS supplier, p.sku, so.quantity, so.status
-FROM supplier_orders so
-JOIN suppliers s ON s.supplier_id = so.supplier_id
-JOIN products p  ON p.product_id = so.product_id
-ORDER BY so.order_id;
-
-\echo '--- Повторный вызов: открытые заказы не дублируются'
-CALL proc_order_supplier();
-
-\echo '--- proc_restock(13, 10): поступление закрывает заказ по товару 13'
-CALL proc_restock(13, 10);
-SELECT product_id, quantity_on_hand, last_restock_date FROM inventory WHERE product_id = 13;
-SELECT order_id, product_id, status FROM supplier_orders WHERE product_id = 13;
-
-\echo '--- proc_restock с неверным количеством'
-DO $$
-BEGIN
-    CALL proc_restock(13, 0);
-EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE 'Ожидаемая ошибка: %', SQLERRM;
-END $$;
-
-\echo '--- proc_pay_bonus(01.11.2026)'
-CALL proc_pay_bonus('2026-11-15');
-SELECT eb.employee_id, e.full_name, eb.bonus_month, eb.checks_count, eb.revenue, eb.bonus_amount
-FROM employee_bonus eb JOIN employees e USING (employee_id)
-ORDER BY eb.bonus_amount DESC;
-
-\echo '--- proc_customer_report(5)'
-CALL proc_customer_report(5);
-
-\echo '--- proc_recalc_inventory(): портим остаток товара 7 и пересчитываем'
-UPDATE inventory SET quantity_on_hand = 999 WHERE product_id = 7;
-CALL proc_recalc_inventory();
-SELECT product_id, quantity_on_hand FROM inventory WHERE product_id = 7;
-\echo '--- Контроль: остатки равны поступлениям минус продажи (ожидаем 0 расхождений)'
-SELECT count(*) AS mismatched_stock
-FROM inventory i
-WHERE i.quantity_on_hand <>
-      (SELECT COALESCE(sum(quantity), 0) FROM stock_receipts sr WHERE sr.product_id = i.product_id)
-    - (SELECT COALESCE(sum(quantity), 0) FROM sale_items si WHERE si.product_id = i.product_id);
-
-
-\echo '==================== 51.5. Курсоры ===================='
-
-\echo '--- proc_bonus_accrual(): продажа при отключённом триггере бонусов, затем начисление курсором'
-ALTER TABLE sales DISABLE TRIGGER trg_bonus_after_payment;
-CALL proc_make_sale(2, 1, 'cash', '[{"product_id": 12, "quantity": 1}]', NULL);
-ALTER TABLE sales ENABLE TRIGGER trg_bonus_after_payment;
-SELECT customer_id, loyalty_points AS before_accrual FROM customers WHERE customer_id = 2;
-CALL proc_bonus_accrual();
-SELECT customer_id, loyalty_points AS after_accrual FROM customers WHERE customer_id = 2;
-\echo '--- Повторный вызов: обрабатывать нечего'
-CALL proc_bonus_accrual();
-
-\echo '--- proc_audit_discounts(01.09.2026, 30.11.2026)'
-CALL proc_audit_discounts('2026-09-01', '2026-11-30');
-SELECT * FROM tmp_discount_audit WHERE verdict <> 'OK' ORDER BY sale_id;
-SELECT verdict = 'OK' AS is_ok, count(*) FROM tmp_discount_audit GROUP BY 1 ORDER BY 1;
-
-\echo '--- proc_customer_history_cursor(3)'
-CALL proc_customer_history_cursor(3);
-
-
-\echo '==================== 51.6. Временные таблицы и промежуточные результаты ===================='
-
-\echo '--- proc_month_revenue_temp()'
-CALL proc_month_revenue_temp();
-SELECT * FROM tmp_month_revenue;
-
-\echo '--- proc_top_products_temp(01.10.2026, 31.10.2026, 5)'
-CALL proc_top_products_temp('2026-10-01', '2026-10-31', 5);
-SELECT place, sku, product_name, units_sold, revenue, share_in_top_pct FROM tmp_top_products;
-
-\echo '--- proc_kpi_before_bonus_temp(01.11.2026): расчёт совпадает с уже начисленной премией'
-CALL proc_kpi_before_bonus_temp('2026-11-01');
-SELECT employee_id, full_name, checks_count, revenue, avg_check, revenue_rank, projected_bonus, already_paid
-FROM tmp_kpi_before_bonus;
-
-\echo '--- staging_sales_import + proc_load_staging_sales()'
-INSERT INTO staging_sales_import
-    (receipt_no, sale_ts, customer_phone, employee_id, payment_method, sku, quantity, unit_price, discount)
-VALUES
-    -- корректный чек клиента из двух позиций, цена второй не указана — берётся розничная
-    ('R-1001', '2026-11-29 12:30', '+79120000004', '2', 'card', 'TM-AD-010', '1', '2690', '0'),
-    ('R-1001', '2026-11-29 12:30', '+79120000004', '2', 'card', 'CL-DM-004', '2', '',     ''),
-    -- корректный анонимный чек
-    ('R-1002', '2026-11-30 18:05', '',             '4', 'CASH', 'FT-DM-008', '1', '1490', '50'),
-    -- ошибка: неизвестный SKU
-    ('R-1003', '2026-11-30 19:00', '',             '3', 'card', 'NO-SUCH-SKU', '1', '', ''),
-    -- ошибка: товара 14 на складе меньше 50 шт., первая позиция тоже откатывается
-    ('R-1004', '2026-11-30 19:10', '+79120000001', '1', 'card', 'SH-AD-002', '1', '', ''),
-    ('R-1004', '2026-11-30 19:10', '+79120000001', '1', 'card', 'WN-SL-014', '50', '', ''),
-    -- ошибка: недопустимый способ оплаты
-    ('R-1005', '2026-11-30 20:00', '',             '2', 'crypto', 'FT-TR-009', '1', '', '');
-CALL proc_load_staging_sales();
-SELECT receipt_no, count(*) AS lines, min(status) AS status, min(sale_id) AS sale_id, min(error_text) AS error_text
-FROM staging_sales_import GROUP BY receipt_no ORDER BY receipt_no;
-SELECT sale_id, sale_date, customer_name, payment_method, total_amount
-FROM v_sale_full WHERE sale_id IN (SELECT sale_id FROM staging_sales_import WHERE status = 'loaded')
-ORDER BY sale_id;
-
-\echo '--- mv_month_revenue до обновления (продаж, оформленных тестом, ещё нет)'
-SELECT * FROM mv_month_revenue ORDER BY month;
-CALL proc_refresh_mv_month_revenue();
-\echo '--- mv_month_revenue после REFRESH CONCURRENTLY'
-\echo '    декабрь — чеки, оформленные тестом текущей датой; себестоимость считается'
-\echo '    по текущей cost_price, поэтому после смены цены товара 1 она изменилась'
-SELECT * FROM mv_month_revenue ORDER BY month;
-
-\echo '--- proc_compare_periods: сентябрь против октября 2026'
-CALL proc_compare_periods('2026-09-01', '2026-09-30', '2026-10-01', '2026-10-31');
-SELECT metric, value_1, value_2, diff, diff_pct FROM tmp_compare_periods;
-
-
-\echo '==================== 51.7. Транзакции: proc_make_sale_safe и SAVEPOINT ===================='
 
 \echo '--- proc_make_sale_safe: 1 корректная позиция и 3 ошибочные (снят с продажи, нет остатка, нет товара)'
 CALL proc_make_sale_safe(6, 4, 'online',
@@ -298,23 +162,159 @@ FROM sale_items si JOIN sales s USING (sale_id)
 WHERE si.sale_id = currval('sales_sale_id_seq')
 ORDER BY si.sale_item_id;
 
+\echo '==================== Бонусы и отчёты по клиентам (init/06_customer_bonuses.sql) ===================='
 
-\echo '==================== 51.8. Отчётные выборки по месяцам (этапы 43–49) ===================='
+\echo '--- Контроль: баллы клиентов равны сумме журнала bonus_ledger (ожидаем 0 расхождений)'
+SELECT count(*) AS mismatched_points
+FROM customers c
+WHERE c.loyalty_points <> (SELECT COALESCE(sum(points), 0) FROM bonus_ledger bl WHERE bl.customer_id = c.customer_id);
+
+\echo '--- proc_bonus_accrual(): продажа при отключённом триггере бонусов, затем начисление курсором'
+ALTER TABLE sales DISABLE TRIGGER trg_bonus_after_payment;
+CALL proc_make_sale(2, 1, 'cash', '[{"product_id": 12, "quantity": 1}]', NULL);
+ALTER TABLE sales ENABLE TRIGGER trg_bonus_after_payment;
+SELECT customer_id, loyalty_points AS before_accrual FROM customers WHERE customer_id = 2;
+CALL proc_bonus_accrual();
+SELECT customer_id, loyalty_points AS after_accrual FROM customers WHERE customer_id = 2;
+
+\echo '--- Повторный вызов: обрабатывать нечего'
+CALL proc_bonus_accrual();
+
+\echo '--- proc_customer_report(5)'
+CALL proc_customer_report(5);
+
+\echo '--- proc_customer_history_cursor(3)'
+CALL proc_customer_history_cursor(3);
+
+\echo '==================== Склад и заказы поставщикам (init/07_warehouse.sql) ===================='
+
+\echo '--- proc_order_supplier(): заказы по товарам к дозаказу'
+CALL proc_order_supplier();
+SELECT so.order_id, s.name AS supplier, p.sku, so.quantity, so.status
+FROM supplier_orders so
+JOIN suppliers s ON s.supplier_id = so.supplier_id
+JOIN products p  ON p.product_id = so.product_id
+ORDER BY so.order_id;
+
+\echo '--- Повторный вызов: открытые заказы не дублируются'
+CALL proc_order_supplier();
+
+\echo '--- proc_restock(13, 10): поступление закрывает заказ по товару 13'
+CALL proc_restock(13, 10);
+SELECT product_id, quantity_on_hand, last_restock_date FROM inventory WHERE product_id = 13;
+SELECT order_id, product_id, status FROM supplier_orders WHERE product_id = 13;
+
+\echo '--- proc_restock с неверным количеством'
+DO $$
+BEGIN
+    CALL proc_restock(13, 0);
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'Ожидаемая ошибка: %', SQLERRM;
+END $$;
+
+\echo '--- proc_recalc_inventory(): портим остаток товара 7 и пересчитываем'
+UPDATE inventory SET quantity_on_hand = 999 WHERE product_id = 7;
+CALL proc_recalc_inventory();
+SELECT product_id, quantity_on_hand FROM inventory WHERE product_id = 7;
+
+\echo '--- Контроль: остатки равны поступлениям минус продажи (ожидаем 0 расхождений)'
+SELECT count(*) AS mismatched_stock
+FROM inventory i
+WHERE i.quantity_on_hand <>
+      (SELECT COALESCE(sum(quantity), 0) FROM stock_receipts sr WHERE sr.product_id = i.product_id)
+    - (SELECT COALESCE(sum(quantity), 0) FROM sale_items si WHERE si.product_id = i.product_id);
+
+\echo '==================== Премии сотрудников (init/08_staff_bonuses.sql) ===================='
+
+\echo '--- proc_pay_bonus(01.11.2026)'
+CALL proc_pay_bonus('2026-11-15');
+SELECT eb.employee_id, e.full_name, eb.bonus_month, eb.checks_count, eb.revenue, eb.bonus_amount
+FROM employee_bonus eb JOIN employees e USING (employee_id)
+ORDER BY eb.bonus_amount DESC;
+
+\echo '--- proc_kpi_before_bonus_temp(01.11.2026): расчёт совпадает с уже начисленной премией'
+CALL proc_kpi_before_bonus_temp('2026-11-01');
+SELECT employee_id, full_name, checks_count, revenue, avg_check, revenue_rank, projected_bonus, already_paid
+FROM tmp_kpi_before_bonus;
+
+\echo '==================== Контроль цен и скидок (init/09_price_discount_control.sql) ===================='
+
+\echo '--- trg_price_audit: меняем розничную цену товара 1, затем «меняем» на ту же (не пишется)'
+UPDATE products SET retail_price = 12490 WHERE product_id = 1;
+UPDATE products SET retail_price = 12490 WHERE product_id = 1;
+UPDATE products SET cost_price = 7500, retail_price = 12990 WHERE product_id = 1;
+SELECT audit_id, product_id, old_cost_price, new_cost_price, old_retail_price, new_retail_price, changed_by
+FROM product_price_audit ORDER BY audit_id;
+
+\echo '--- proc_audit_discounts(01.09.2026, 30.11.2026)'
+CALL proc_audit_discounts('2026-09-01', '2026-11-30');
+SELECT * FROM tmp_discount_audit WHERE verdict <> 'OK' ORDER BY sale_id;
+SELECT verdict = 'OK' AS is_ok, count(*) FROM tmp_discount_audit GROUP BY 1 ORDER BY 1;
+
+\echo '==================== Загрузка продаж из файла (init/11_sales_import.sql) ===================='
+
+\echo '--- staging_sales_import + proc_load_staging_sales()'
+INSERT INTO staging_sales_import
+    (receipt_no, sale_ts, customer_phone, employee_id, payment_method, sku, quantity, unit_price, discount)
+VALUES
+    -- корректный чек клиента из двух позиций, цена второй не указана — берётся розничная
+    ('R-1001', '2026-11-29 12:30', '+79120000004', '2', 'card', 'TM-AD-010', '1', '2690', '0'),
+    ('R-1001', '2026-11-29 12:30', '+79120000004', '2', 'card', 'CL-DM-004', '2', '',     ''),
+    -- корректный анонимный чек
+    ('R-1002', '2026-11-30 18:05', '',             '4', 'CASH', 'FT-DM-008', '1', '1490', '50'),
+    -- ошибка: неизвестный SKU
+    ('R-1003', '2026-11-30 19:00', '',             '3', 'card', 'NO-SUCH-SKU', '1', '', ''),
+    -- ошибка: товара 14 на складе меньше 50 шт., первая позиция тоже откатывается
+    ('R-1004', '2026-11-30 19:10', '+79120000001', '1', 'card', 'SH-AD-002', '1', '', ''),
+    ('R-1004', '2026-11-30 19:10', '+79120000001', '1', 'card', 'WN-SL-014', '50', '', ''),
+    -- ошибка: недопустимый способ оплаты
+    ('R-1005', '2026-11-30 20:00', '',             '2', 'crypto', 'FT-TR-009', '1', '', '');
+CALL proc_load_staging_sales();
+SELECT receipt_no, count(*) AS lines, min(status) AS status, min(sale_id) AS sale_id, min(error_text) AS error_text
+FROM staging_sales_import GROUP BY receipt_no ORDER BY receipt_no;
+SELECT sale_id, sale_date, customer_name, payment_method, total_amount
+FROM v_sale_full WHERE sale_id IN (SELECT sale_id FROM staging_sales_import WHERE status = 'loaded')
+ORDER BY sale_id;
+
+\echo '==================== Отчёты по продажам (init/10_sales_reports.sql) ===================='
+
+\echo '--- proc_month_revenue_temp()'
+CALL proc_month_revenue_temp();
+SELECT * FROM tmp_month_revenue;
+
+\echo '--- proc_top_products_temp(01.10.2026, 31.10.2026, 5)'
+CALL proc_top_products_temp('2026-10-01', '2026-10-31', 5);
+SELECT place, sku, product_name, units_sold, revenue, share_in_top_pct FROM tmp_top_products;
+
+\echo '--- proc_compare_periods: сентябрь против октября 2026'
+CALL proc_compare_periods('2026-09-01', '2026-09-30', '2026-10-01', '2026-10-31');
+SELECT metric, value_1, value_2, diff, diff_pct FROM tmp_compare_periods;
+
+\echo '--- mv_month_revenue до обновления (только тестовые данные из 12_seed_data.sql)'
+SELECT * FROM mv_month_revenue ORDER BY month;
+CALL proc_refresh_mv_month_revenue();
+
+\echo '--- mv_month_revenue после REFRESH CONCURRENTLY'
+\echo '    декабрь — чеки, оформленные тестом текущей датой; себестоимость считается'
+\echo '    по текущей cost_price, поэтому после смены цены товара 1 она изменилась'
+SELECT * FROM mv_month_revenue ORDER BY month;
+
+\echo '==================== Отчёты по месяцам (reports/monthly_reports.sql) ===================='
 \ir ../reports/monthly_reports.sql
 
 RESET ROLE;
 
 
 -- ============================================================================
--- ЭТАП 52: ПРАВА РОЛЕЙ — ЧТО ДОСТУПНО И ЧТО ЗАПРЕЩЕНО
--- 52.1. Матрица прав из системного каталога.
--- 52.2. Реальные попытки от имени каждой роли (SET ROLE). Вспомогательная
+-- Права ролей: что доступно и что запрещено
+-- Сначала матрица прав из системного каталога, затем реальные попытки
+-- от имени каждой роли (SET ROLE). Вспомогательная
 --       функция pg_temp.try_sql выполняет команду и откатывает её изменения:
 --       РАЗРЕШЕНО — команда прошла, ЗАПРЕЩЕНО — ошибка прав доступа.
 --       Функция временная и исчезнет вместе с сеансом.
 -- ============================================================================
 
-\echo '==================== 52.1. Матрица прав на таблицы и представления ===================='
+\echo '==================== Права ролей: матрица прав на таблицы и представления ===================='
 SELECT obj AS object,
        r.rolname AS role,
        concat_ws(',',
@@ -328,7 +328,7 @@ FROM unnest(ARRAY['products', 'employees', 'customers', 'sales', 'sale_items', '
 CROSS JOIN (SELECT rolname FROM pg_roles WHERE rolname IN ('admin_bd', 'seller', 'analyst')) r
 ORDER BY obj, r.rolname;
 
-\echo '==================== 52.1. Матрица прав на функции и процедуры ===================='
+\echo '==================== Права ролей: матрица прав на функции и процедуры ===================='
 SELECT p.oid::regprocedure AS routine,
        has_function_privilege('admin_bd', p.oid, 'EXECUTE') AS admin_bd,
        has_function_privilege('seller',   p.oid, 'EXECUTE') AS seller,
@@ -356,7 +356,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.try_sql(text, text) TO PUBLIC;
 
-\echo '==================== 52.2. seller ===================='
+\echo '==================== Права ролей: проверка от имени seller ===================='
 SET ROLE seller;
 SHOW search_path;
 SELECT pg_temp.try_sql('SELECT products',              'SELECT * FROM products')
@@ -375,7 +375,7 @@ UNION ALL SELECT pg_temp.try_sql('CALL proc_restock',    'CALL proc_restock(1, 1
 UNION ALL SELECT pg_temp.try_sql('CREATE TABLE',         'CREATE TABLE seller_tmp (id int)');
 RESET ROLE;
 
-\echo '==================== 52.2. analyst ===================='
+\echo '==================== Права ролей: проверка от имени analyst ===================='
 SET ROLE analyst;
 SELECT pg_temp.try_sql('SELECT v_sale_full',           'SELECT * FROM v_sale_full')
 UNION ALL SELECT pg_temp.try_sql('SELECT v_employee_kpi','SELECT * FROM v_employee_kpi')
@@ -394,7 +394,7 @@ UNION ALL SELECT pg_temp.try_sql('CREATE TABLE',         'CREATE TABLE analyst_t
 SELECT * FROM fn_payment_summary('2026-09-01', '2026-11-30');
 RESET ROLE;
 
-\echo '==================== 52.2. admin_bd ===================='
+\echo '==================== Права ролей: проверка от имени admin_bd ===================='
 SET ROLE admin_bd;
 SELECT pg_temp.try_sql('SELECT employees',             'SELECT * FROM employees')
 UNION ALL SELECT pg_temp.try_sql('DELETE sales',         'DELETE FROM sales WHERE sale_id = 1')
