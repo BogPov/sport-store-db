@@ -100,6 +100,10 @@ if [[ "$RUN_PROCEDURES" == true && -d "$PROCEDURES_DIR" ]]; then
     echo "Выполнение процедур..."
     for f in "$PROCEDURES_DIR"/*.sql; do
         [[ -f "$f" ]] || continue
+        # Пропускаем тестовые скрипты
+        if [[ "$(basename "$f")" == test_* ]]; then
+            continue
+        fi
         run_sql_file "$f"
     done
 fi
@@ -109,3 +113,4 @@ echo "База данных готова."
 echo "Подключение: psql -h localhost -p $PORT -U $DB_USER -d $DB_NAME"
 echo "Пароль: $DB_PASSWORD"
 echo "Контейнер: $CONTAINER_NAME"
+echo "Для тестирования процедур: docker exec -i $CONTAINER_NAME psql -U $DB_USER -d $DB_NAME < procedures/test_procedures.sql"
