@@ -1,15 +1,11 @@
--- ============================================================================
--- Назначение: Создание ролей и назначение прав доступа
--- СУБД: PostgreSQL 16
--- Запускать после init/01_schema.sql (и желательно после 02_seed.sql)
--- ============================================================================
+-- Создание ролей и назначение прав доступа
 
 -- Удаляем роли, если уже существуют (для повторного запуска)
 DROP ROLE IF EXISTS admin_bd;
 DROP ROLE IF EXISTS seller;
 DROP ROLE IF EXISTS analyst;
 
--- 1. Роль admin_bd — полный доступ DDL/DML
+-- 1. Роль admin_bd - полный доступ DDL/DML
 CREATE ROLE admin_bd WITH
     LOGIN
     PASSWORD 'AdminBd2026!'
@@ -31,7 +27,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT ALL PRIVILEGES ON FUNCTIONS TO admin_bd;
 
--- 2. Роль seller — продавец/кассир
+-- 2. Роль seller - продавец/кассир
 CREATE ROLE seller WITH
     LOGIN
     PASSWORD 'Seller2026!'
@@ -55,7 +51,7 @@ GRANT USAGE, SELECT ON SEQUENCE sales_sale_id_seq TO seller;
 GRANT USAGE, SELECT ON SEQUENCE sale_items_sale_item_id_seq TO seller;
 GRANT USAGE, SELECT ON SEQUENCE customers_customer_id_seq TO seller;
 
--- 3. Роль analyst — только чтение и выполнение функций/представлений
+-- 3. Роль analyst - только чтение и выполнение функций/представлений
 CREATE ROLE analyst WITH
     LOGIN
     PASSWORD 'Analyst2026!'
@@ -78,8 +74,7 @@ COMMENT ON ROLE admin_bd IS 'Администратор БД: полный до�
 COMMENT ON ROLE seller IS 'Продавец: работа с продажами, клиентами и остатками';
 COMMENT ON ROLE analyst IS 'Аналитик: только чтение данных и выполнение отчётных функций';
 
--- Готово
 -- Пароли:
---   admin_bd  → AdminBd2026!
---   seller    → Seller2026!
---   analyst   → Analyst2026!
+--   admin_bd  - AdminBd2026!
+--   seller    - Seller2026!
+--   analyst   - Analyst2026!
